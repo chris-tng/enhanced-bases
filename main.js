@@ -28,11 +28,11 @@ __export(main_exports, {
   default: () => NotionBasesPlugin
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian5 = require("obsidian");
+var import_obsidian7 = require("obsidian");
 
 // src/constants.ts
 var NOTION_TABLE_VIEW = "notion-table";
-var LOG_PREFIX = "[good-bases]";
+var LOG_PREFIX = "[chris-bases]";
 
 // src/view-options.ts
 function buildViewOptions(_config) {
@@ -80,7 +80,7 @@ function buildViewOptions(_config) {
 }
 
 // src/view/notion-table-view.ts
-var import_obsidian4 = require("obsidian");
+var import_obsidian6 = require("obsidian");
 
 // src/lib/colors.ts
 var NOTION_COLORS = [
@@ -216,12 +216,252 @@ function parsePinnedColors(raw) {
   return pinned;
 }
 
-// src/lib/values.ts
+// src/lib/parent-relations.ts
 var import_obsidian2 = require("obsidian");
+
+// src/lib/parent-relation-helpers.ts
+function parentProperty(configured) {
+  if (configured === void 0 || configured === null || configured === "") {
+    return { property: "parent item", explicit: false };
+  }
+  if (typeof configured !== "string")
+    throw new Error("Choose a note property for the parent relation.");
+  const name = configured.trim();
+  if (!name)
+    return { property: "parent item", explicit: false };
+  const property = name.startsWith("note.") ? name.slice(5).trim() : name;
+  if (!property || !name.startsWith("note.") && name.includes(".") || /^(file|formula|note)\./i.test(property) || /[\r\n\0]/.test(property)) {
+    throw new Error("The parent relation must use a writable note property, not a file or formula property.");
+  }
+  return { property, explicit: true };
+}
+function parentKey(frontmatter, config) {
+  if (config.explicit || Object.prototype.hasOwnProperty.call(frontmatter, config.property))
+    return config.property;
+  const keys = Object.keys(frontmatter);
+  for (const alias of ["parentitem", "parent", "subtaskof", "parenttask"]) {
+    const key = keys.find((key2) => key2.toLowerCase().replace(/[\s_-]+/g, "") === alias);
+    if (key !== void 0)
+      return key;
+  }
+  return config.property;
+}
+function parentLink(value) {
+  if (Array.isArray(value))
+    value = value.find((item) => typeof item === "string" && item.trim());
+  if (typeof value !== "string" || !value.trim())
+    return null;
+  const text = value.trim();
+  if (text.startsWith("[[") && text.endsWith("]]"))
+    return text.slice(2, -2).split("|")[0].trim();
+  return text;
+}
+function propertyValue(frontmatter, key) {
+  return { present: Object.prototype.hasOwnProperty.call(frontmatter, key), value: frontmatter[key] };
+}
+function sameProperty(a, b) {
+  return a.present === b.present && JSON.stringify(a.value) === JSON.stringify(b.value);
+}
+
+// src/lib/parent-relations.ts
+var ParentRelations = class {
+  constructor(app, configuredProperty) {
+    this.app = app;
+    this.configuredProperty = configuredProperty;
+    this.history = [];
+    this.pending = /* @__PURE__ */ new Map();
+    this.busy = false;
+  }
+  get property() {
+    return parentProperty(this.configuredProperty()).property;
+  }
+  get canUndo() {
+    return !this.busy && this.history.length > 0;
+  }
+  parentOf(file) {
+    const config = parentProperty(this.configuredProperty());
+    const cached = this.app.metadataCache.getFileCache(file)?.frontmatter || {};
+    const pending = this.pending.get(file);
+    if (pending) {
+      const key = parentKey(pending.frontmatter, config);
+      if (this.isCurrent(pending.version) && !sameProperty(propertyValue(cached, key), propertyValue(pending.frontmatter, key))) {
+        return this.resolve(file, pending.frontmatter[key]);
+      }
+      this.pending.delete(file);
+    }
+    return this.resolve(file, cached[parentKey(cached, config)]);
+  }
+  candidates(file) {
+    const safe = /* @__PURE__ */ new Map([[file.path, false]]);
+    const result = [];
+    for (const candidate of this.app.vault.getMarkdownFiles()) {
+      const chain = [];
+      const seen = /* @__PURE__ */ new Set();
+      let cursor = candidate;
+      while (cursor && !safe.has(cursor.path) && !seen.has(cursor.path)) {
+        chain.push(cursor);
+        seen.add(cursor.path);
+        cursor = this.parentOf(cursor);
+      }
+      const allowed = cursor === null || safe.get(cursor.path) === true;
+      for (const member of chain)
+        safe.set(member.path, allowed);
+      if (allowed)
+        result.push(candidate);
+    }
+    return result;
+  }
+  async setParent(file, parent) {
+    await this.exclusive(async () => {
+      const config = parentProperty(this.configuredProperty());
+      this.assertFile(file);
+      if (parent)
+        this.assertFile(parent);
+      if (parent === file)
+        throw new Error("A note cannot be its own parent.");
+      const frontmatter = await this.readFrontmatter(file);
+      const key = parentKey(frontmatter, config);
+      const before = propertyValue(frontmatter, key);
+      const after = { present: true, value: parent ? `[[${parent.path}]]` : null };
+      if (!parent && !before.present)
+        return;
+      if (parent && this.resolve(file, after.value) !== parent) {
+        throw new Error(`Cannot create an unambiguous parent link to "${parent.path}".`);
+      }
+      const previousParent = this.resolve(file, frontmatter[key]);
+      await this.change(file, config, key, frontmatter, before, after, parent);
+      if (sameProperty(before, after))
+        return;
+      this.history.push({ file, config, key, before, after, previousParent });
+      if (this.history.length > 20)
+        this.history.shift();
+    });
+  }
+  async undo() {
+    await this.exclusive(async () => {
+      const change = this.history[this.history.length - 1];
+      if (!change)
+        throw new Error("There is no parent change to undo.");
+      const config = parentProperty(this.configuredProperty());
+      if (config.property !== change.config.property || config.explicit !== change.config.explicit) {
+        throw new Error("Restore the previous parent property setting before undoing this change.");
+      }
+      const frontmatter = await this.readFrontmatter(change.file);
+      const restored = { ...frontmatter };
+      this.assign(restored, change.key, change.before);
+      if (this.resolve(change.file, restored[parentKey(restored, config)]) !== change.previousParent) {
+        throw new Error("The previous parent link has changed or its note no longer exists; undo was not applied.");
+      }
+      await this.change(change.file, config, change.key, frontmatter, change.after, change.before, change.previousParent);
+      this.history.pop();
+    });
+  }
+  resolve(file, value) {
+    const link = parentLink(value);
+    if (link === null)
+      return null;
+    const path = (0, import_obsidian2.parseLinktext)(link).path;
+    const target = this.app.metadataCache.getFirstLinkpathDest(path || file.path, file.path);
+    return target && target.extension.toLowerCase() === "md" && this.app.vault.getAbstractFileByPath(target.path) === target ? target : null;
+  }
+  async change(file, config, key, frontmatter, expected, next, target) {
+    this.assertExpected(frontmatter, config, key, expected);
+    const sourcePath = file.path;
+    const updated = { ...frontmatter };
+    this.assign(updated, key, next);
+    const versions = [];
+    const seen = /* @__PURE__ */ new Set([file.path]);
+    let parent = this.resolve(file, updated[parentKey(updated, config)]);
+    if (parent !== target)
+      throw new Error("The selected parent link changed during the operation. Please try again.");
+    while (parent) {
+      if (seen.has(parent.path))
+        throw new Error("This parent assignment would create or inherit a parent cycle.");
+      seen.add(parent.path);
+      this.assertFile(parent);
+      const version = this.version(parent);
+      const data = await this.readFrontmatter(parent);
+      if (!this.isCurrent(version))
+        throw new Error("An ancestor changed during the operation. Please try again.");
+      versions.push(version);
+      parent = this.resolve(parent, data[parentKey(data, config)]);
+    }
+    if (sameProperty(expected, next))
+      return;
+    let written = updated;
+    await this.app.fileManager.processFrontMatter(file, (current) => {
+      this.assertFile(file);
+      if (file.path !== sourcePath)
+        throw new Error("The note was renamed during the operation. Please try again.");
+      const currentConfig = parentProperty(this.configuredProperty());
+      if (currentConfig.property !== config.property || currentConfig.explicit !== config.explicit) {
+        throw new Error("The parent property setting changed during the operation. Please try again.");
+      }
+      this.assertExpected(current, config, key, expected);
+      if (versions.some((version) => !this.isCurrent(version)))
+        throw new Error("An ancestor changed during the operation. Please try again.");
+      const prospective = { ...current };
+      this.assign(prospective, key, next);
+      if (this.resolve(file, prospective[parentKey(prospective, config)]) !== target) {
+        throw new Error("The selected parent link changed during the operation. Please try again.");
+      }
+      this.assign(current, key, next);
+      written = { ...current };
+    });
+    this.pending.set(file, { version: this.version(file), frontmatter: written });
+  }
+  assertExpected(frontmatter, config, key, expected) {
+    if (parentKey(frontmatter, config) !== key || !sameProperty(propertyValue(frontmatter, key), expected)) {
+      throw new Error("The parent property was edited after this operation began; no change was applied.");
+    }
+  }
+  assign(frontmatter, key, value) {
+    if (value.present)
+      Object.defineProperty(frontmatter, key, { value: value.value, enumerable: true, writable: true, configurable: true });
+    else
+      delete frontmatter[key];
+  }
+  async readFrontmatter(file) {
+    this.assertFile(file);
+    const info = (0, import_obsidian2.getFrontMatterInfo)(await this.app.vault.read(file));
+    if (!info.exists)
+      return {};
+    const parsed = (0, import_obsidian2.parseYaml)(info.frontmatter);
+    if (parsed === null || parsed === void 0)
+      return {};
+    if (typeof parsed !== "object" || Array.isArray(parsed))
+      throw new Error(`The frontmatter in "${file.path}" must be a property mapping.`);
+    return parsed;
+  }
+  assertFile(file) {
+    if (file.extension.toLowerCase() !== "md" || this.app.vault.getAbstractFileByPath(file.path) !== file) {
+      throw new Error(`The Markdown note "${file.path}" no longer exists in this vault.`);
+    }
+  }
+  version(file) {
+    return { file, path: file.path, mtime: file.stat.mtime, size: file.stat.size };
+  }
+  isCurrent(version) {
+    return version.file.path === version.path && this.app.vault.getAbstractFileByPath(version.path) === version.file && version.file.stat.mtime === version.mtime && version.file.stat.size === version.size;
+  }
+  async exclusive(operation) {
+    if (this.busy)
+      throw new Error("Another parent operation is still in progress.");
+    this.busy = true;
+    try {
+      await operation();
+    } finally {
+      this.busy = false;
+    }
+  }
+};
+
+// src/lib/values.ts
+var import_obsidian3 = require("obsidian");
 function valueToStrings(value) {
   if (value === null)
     return [];
-  if (value instanceof import_obsidian2.ListValue) {
+  if (value instanceof import_obsidian3.ListValue) {
     const out = [];
     for (let i = 0; i < value.length(); i++) {
       const item = value.get(i);
@@ -238,7 +478,7 @@ function valueToStrings(value) {
 }
 
 // src/view/note-modal.ts
-var import_obsidian3 = require("obsidian");
+var import_obsidian4 = require("obsidian");
 
 // src/lib/frontmatter.ts
 function splitFrontmatter(raw) {
@@ -249,7 +489,7 @@ function splitFrontmatter(raw) {
 }
 
 // src/view/note-modal.ts
-var NotePageModal = class extends import_obsidian3.Modal {
+var NotePageModal = class extends import_obsidian4.Modal {
   constructor(app, file, deps) {
     super(app);
     /** Lifetime owner for MarkdownRenderer children; replaced per render. */
@@ -271,7 +511,7 @@ var NotePageModal = class extends import_obsidian3.Modal {
       cls: "ntn-page-open-tab",
       attr: { "aria-label": "Open in new tab", tabindex: "0" }
     });
-    (0, import_obsidian3.setIcon)(openTabBtn, "maximize-2");
+    (0, import_obsidian4.setIcon)(openTabBtn, "maximize-2");
     const openInTab = () => {
       this.close();
       void this.app.workspace.getLeaf(true).openFile(this.file);
@@ -309,7 +549,7 @@ var NotePageModal = class extends import_obsidian3.Modal {
         evt.preventDefault();
         const target = link.getAttribute("data-href") ?? link.getAttribute("href") ?? "";
         this.close();
-        void this.app.workspace.openLinkText(target, this.file.path, import_obsidian3.Keymap.isModEvent(evt));
+        void this.app.workspace.openLinkText(target, this.file.path, import_obsidian4.Keymap.isModEvent(evt));
         return;
       }
       if (link)
@@ -360,7 +600,7 @@ var NotePageModal = class extends import_obsidian3.Modal {
   }
   async renderPreview() {
     this.renderComp?.unload();
-    this.renderComp = new import_obsidian3.Component();
+    this.renderComp = new import_obsidian4.Component();
     this.renderComp.load();
     this.previewEl.empty();
     const markdown = this.bodyArea.value;
@@ -371,7 +611,7 @@ var NotePageModal = class extends import_obsidian3.Modal {
       });
       return;
     }
-    await import_obsidian3.MarkdownRenderer.render(
+    await import_obsidian4.MarkdownRenderer.render(
       this.app,
       markdown,
       this.previewEl,
@@ -492,7 +732,7 @@ var NotePageModal = class extends import_obsidian3.Modal {
       return {};
     const yaml = frontmatter.replace(/^---\r?\n/, "").replace(/---\r?\n?$/, "");
     try {
-      const parsed = (0, import_obsidian3.parseYaml)(yaml);
+      const parsed = (0, import_obsidian4.parseYaml)(yaml);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         return parsed;
       }
@@ -531,7 +771,7 @@ var NotePageModal = class extends import_obsidian3.Modal {
       );
     } catch (e) {
       console.error(`${LOG_PREFIX} failed to save note body`, e);
-      new import_obsidian3.Notice("Couldn't save the note.");
+      new import_obsidian4.Notice("Couldn't save the note.");
     }
   }
   // ---------------- Title ----------------
@@ -546,7 +786,7 @@ var NotePageModal = class extends import_obsidian3.Modal {
       await this.app.fileManager.renameFile(this.file, newPath);
     } catch (e) {
       console.error(`${LOG_PREFIX} failed to rename note`, e);
-      new import_obsidian3.Notice(`Couldn't rename the note to "${title}".`);
+      new import_obsidian4.Notice(`Couldn't rename the note to "${title}".`);
       this.pageTitleEl.setText(this.file.basename);
     }
   }
@@ -922,6 +1162,30 @@ var SelectEditor = class {
     if (rect.right > win.innerWidth - 8) {
       el.setCssStyles({ left: `${Math.max(8, win.innerWidth - rect.width - 8)}px` });
     }
+  }
+};
+
+// src/view/parent-picker.ts
+var import_obsidian5 = require("obsidian");
+var ParentPicker = class extends import_obsidian5.FuzzySuggestModal {
+  constructor(app, files, choose) {
+    super(app);
+    this.files = files;
+    this.choose = choose;
+    this.setPlaceholder("Search for a parent note\u2026");
+  }
+  getItems() {
+    return this.files;
+  }
+  getItemText(file) {
+    return `${file.basename} ${file.path}`;
+  }
+  renderSuggestion(result, el) {
+    el.createDiv({ text: result.item.basename });
+    el.createDiv({ cls: "ntn-parent-picker-path", text: result.item.path });
+  }
+  onChooseItem(file) {
+    this.choose(file);
   }
 };
 
@@ -1306,13 +1570,15 @@ var ObsidianNativeDatePicker = class {
     }
   }
 };
-var NotionTableView = class extends import_obsidian4.BasesView {
+var NotionTableView = class extends import_obsidian6.BasesView {
   constructor(controller, parentEl) {
     super(controller);
     this.columnWidths = /* @__PURE__ */ new Map();
     this.collapsedGroups = /* @__PURE__ */ new Set();
     this.expandedPaths = /* @__PURE__ */ new Set();
     this.type = NOTION_TABLE_VIEW;
+    this.parentPicker = null;
+    this.pendingChildName = null;
     /** True while the toolbar's New button is rerouted to the page panel. */
     this.newButtonPatched = false;
     this.selectEditor = null;
@@ -1323,6 +1589,8 @@ var NotionTableView = class extends import_obsidian4.BasesView {
     this.wasResizingJustNow = false;
     this.draggedProp = null;
     this.queryCtrl = controller;
+    this.relations = new ParentRelations(this.app, () => this.config.get("parentProperty"));
+    this.register(() => this.parentPicker?.close());
     this.rootEl = parentEl.createDiv({ cls: "ntn-root" });
     this.register(() => this.closeSelectMenu());
     this.registerDomEvent(this.rootEl.doc, "mousedown", (evt) => {
@@ -1336,52 +1604,6 @@ var NotionTableView = class extends import_obsidian4.BasesView {
       this.closeSelectMenu();
     }, { capture: true });
     this.patchToolbarNew();
-  }
-  buildGroupTree(entries) {
-    const nodeMap = /* @__PURE__ */ new Map();
-    const titleToNode = /* @__PURE__ */ new Map();
-    for (const entry of entries) {
-      const node = {
-        entry,
-        children: [],
-        level: 0,
-        hasChildren: false
-      };
-      nodeMap.set(entry.file.path, node);
-      titleToNode.set(entry.file.basename.toLowerCase(), node);
-    }
-    const roots = [];
-    for (const node of nodeMap.values()) {
-      const fm = this.app.metadataCache.getFileCache(node.entry.file)?.frontmatter || {};
-      const rawParent = fm.parent || fm.Parent || fm.parent_item || fm.subtask_of;
-      let parentStr = null;
-      if (rawParent) {
-        const str = String(rawParent).trim();
-        const match = str.match(/^\[\[([^\]|]+)(?:\|[^\]]+)?\]\]$/);
-        parentStr = match ? match[1].trim() : str.replace(/\.md$/i, "").trim();
-      }
-      if (parentStr) {
-        const parentNode = titleToNode.get(parentStr.toLowerCase());
-        if (parentNode && parentNode.entry.file.path !== node.entry.file.path) {
-          parentNode.children.push(node);
-          parentNode.hasChildren = true;
-        } else {
-          roots.push(node);
-        }
-      } else {
-        roots.push(node);
-      }
-    }
-    function setLevels(nodes, lvl) {
-      for (const n of nodes) {
-        n.level = lvl;
-        if (n.children.length > 0) {
-          setLevels(n.children, lvl + 1);
-        }
-      }
-    }
-    setLevels(roots, 0);
-    return roots;
   }
   openGroupColorPicker(anchorEl, groupKey) {
     const doc = this.rootEl.doc;
@@ -1494,58 +1716,45 @@ var NotionTableView = class extends import_obsidian4.BasesView {
   }
   buildUnifiedHierarchyTree(entries) {
     const entryIndexMap = /* @__PURE__ */ new Map();
-    entries.forEach((e, idx) => entryIndexMap.set(e.file.path.toLowerCase(), idx));
+    entries.forEach((e, idx) => entryIndexMap.set(e.file.path, idx));
     const nodeMap = /* @__PURE__ */ new Map();
-    const titleToNode = /* @__PURE__ */ new Map();
     for (const entry of entries) {
-      const node = {
+      nodeMap.set(entry.file.path, {
         entry,
         children: [],
         level: 0,
         hasChildren: false
-      };
-      nodeMap.set(entry.file.path.toLowerCase(), node);
-      titleToNode.set(entry.file.basename.toLowerCase(), node);
+      });
+    }
+    const parentPaths = /* @__PURE__ */ new Map();
+    for (const node of nodeMap.values()) {
+      const parent = this.relations.parentOf(node.entry.file);
+      if (parent && nodeMap.has(parent.path)) {
+        parentPaths.set(node.entry.file.path, parent.path);
+      }
+    }
+    const visited = /* @__PURE__ */ new Set();
+    for (const path of nodeMap.keys()) {
+      const trail = /* @__PURE__ */ new Set();
+      let cursor = path;
+      while (cursor !== void 0 && !visited.has(cursor)) {
+        if (trail.has(cursor)) {
+          parentPaths.delete(cursor);
+          break;
+        }
+        trail.add(cursor);
+        cursor = parentPaths.get(cursor);
+      }
+      for (const item of trail)
+        visited.add(item);
     }
     const roots = [];
-    const userParentProp = String(this.config.get("parentProperty") || "").toLowerCase().trim();
-    const normUserParent = userParentProp.replace(/[_\\-\\s]+/g, "");
-    for (const node of nodeMap.values()) {
-      const fm = this.app.metadataCache.getFileCache(node.entry.file)?.frontmatter || {};
-      let rawParent = null;
-      if (userParentProp) {
-        for (const k of Object.keys(fm)) {
-          const normK = k.toLowerCase().replace(/[_\\-\\s]+/g, "");
-          if (k.toLowerCase().trim() === userParentProp || normK === normUserParent) {
-            rawParent = fm[k];
-            break;
-          }
-        }
-      }
-      if (!rawParent) {
-        rawParent = fm["parent item"] || fm["Parent Item"] || fm["parent_item"] || fm["Parent_Item"] || fm.parent || fm.Parent || fm["parent-item"] || fm.subtask_of || fm["subtask of"];
-        if (!rawParent) {
-          for (const k of Object.keys(fm)) {
-            const normK = k.toLowerCase().replace(/[_\\-\\s]+/g, "");
-            if (normK === "parentitem" || normK === "parent" || normK === "subtaskof" || normK === "parenttask") {
-              rawParent = fm[k];
-              break;
-            }
-          }
-        }
-      }
-      let parentStr = null;
-      if (rawParent) {
-        parentStr = cleanWikilinkTitle(rawParent);
-      }
-      if (parentStr) {
-        const parentNode = titleToNode.get(parentStr.toLowerCase()) || nodeMap.get(parentStr.toLowerCase() + ".md");
-        if (parentNode && parentNode.entry.file.path.toLowerCase() !== node.entry.file.path.toLowerCase()) {
-          parentNode.children.push(node);
-          parentNode.hasChildren = true;
-        } else {
-          roots.push(node);
-        }
+    for (const [path, node] of nodeMap) {
+      const parentPath = parentPaths.get(path);
+      const parent = parentPath === void 0 ? void 0 : nodeMap.get(parentPath);
+      if (parent) {
+        parent.children.push(node);
+        parent.hasChildren = true;
       } else {
         roots.push(node);
       }
@@ -1575,8 +1784,8 @@ var NotionTableView = class extends import_obsidian4.BasesView {
           if (cmp !== 0)
             return this.sortDir === "desc" ? -cmp : cmp;
         }
-        const idxA = entryIndexMap.get(a.entry.file.path.toLowerCase()) ?? 999999;
-        const idxB = entryIndexMap.get(b.entry.file.path.toLowerCase()) ?? 999999;
+        const idxA = entryIndexMap.get(a.entry.file.path) ?? 999999;
+        const idxB = entryIndexMap.get(b.entry.file.path) ?? 999999;
         return idxA - idxB;
       });
       for (const n of nodes) {
@@ -1785,6 +1994,11 @@ var NotionTableView = class extends import_obsidian4.BasesView {
     const entry = node.entry;
     const isExpanded = this.expandedPaths.has(entry.file.path);
     const tr = tbody.createEl("tr", { cls: "ntn-row" });
+    tr.addEventListener("contextmenu", (evt) => {
+      evt.preventDefault();
+      evt.stopPropagation();
+      this.rowMenu(entry.file).showAtMouseEvent(evt);
+    });
     const titleTd = tr.createEl("td", { cls: "ntn-td ntn-col-title" });
     const titleWrap = titleTd.createDiv({ cls: "ntn-title-wrap" });
     if (node.level > 0) {
@@ -1795,7 +2009,7 @@ var NotionTableView = class extends import_obsidian4.BasesView {
       const toggleBtn = titleWrap.createSpan({
         cls: `ntn-toggle-btn ${isExpanded ? "expanded" : ""}`
       });
-      (0, import_obsidian4.setIcon)(toggleBtn, "chevron-right");
+      (0, import_obsidian6.setIcon)(toggleBtn, "chevron-right");
       toggleBtn.addEventListener("click", (evt) => {
         evt.stopPropagation();
         if (this.expandedPaths.has(entry.file.path)) {
@@ -1839,6 +2053,24 @@ var NotionTableView = class extends import_obsidian4.BasesView {
         void this.app.workspace.openLinkText(entry.file.path, "", true);
       }
     });
+    const actions = titleWrap.createEl("button", {
+      cls: "ntn-row-actions",
+      attr: {
+        type: "button",
+        "aria-label": `Actions for ${entry.file.basename}`,
+        "aria-haspopup": "menu",
+        title: "Row actions"
+      }
+    });
+    (0, import_obsidian6.setIcon)(actions, "ellipsis");
+    actions.addEventListener("click", (evt) => {
+      evt.stopPropagation();
+      const rect = actions.getBoundingClientRect();
+      this.rowMenu(entry.file).showAtPosition(
+        { x: rect.left, y: rect.bottom },
+        this.rootEl.doc
+      );
+    });
     for (const prop of props) {
       const td = tr.createEl("td", { cls: "ntn-td" });
       this.renderCell(td, entry, prop);
@@ -1849,10 +2081,88 @@ var NotionTableView = class extends import_obsidian4.BasesView {
       }
     }
   }
+  isParentProperty(prop) {
+    const bare = prop.replace(/^note\./, "");
+    const configured = this.config.get("parentProperty");
+    if (typeof configured === "string" && configured.trim()) {
+      return bare === this.relations.property;
+    }
+    return ["parentitem", "parent", "subtaskof", "parenttask"].includes(bare.toLowerCase().replace(/[\s_-]+/g, ""));
+  }
+  async parentAction(action) {
+    try {
+      await action();
+    } catch (error) {
+      new import_obsidian6.Notice(error instanceof Error ? error.message : "Could not change the parent.");
+    } finally {
+      this.onDataUpdated();
+    }
+  }
+  revealParent(parent) {
+    const seen = /* @__PURE__ */ new Set();
+    while (parent && !seen.has(parent.path)) {
+      seen.add(parent.path);
+      this.expandedPaths.add(parent.path);
+      parent = this.relations.parentOf(parent);
+    }
+  }
+  pickParent(file, onWrite) {
+    void this.parentAction(async () => {
+      this.closeSelectMenu();
+      this.parentPicker?.close();
+      this.parentPicker = new ParentPicker(this.app, this.relations.candidates(file), (parent) => {
+        void this.parentAction(async () => {
+          await this.relations.setParent(file, parent);
+          this.revealParent(parent);
+          onWrite?.();
+        });
+      });
+      this.parentPicker.open();
+    });
+  }
+  rowMenu(file) {
+    return new import_obsidian6.Menu().addItem((item) => item.setTitle("Move under\u2026").setIcon("folder-input").onClick(() => this.pickParent(file))).addItem((item) => item.setTitle("Make top-level").setIcon("outdent").onClick(() => this.parentAction(() => this.relations.setParent(file, null)))).addItem((item) => item.setTitle("Add child").setIcon("plus").setDisabled(this.pendingChildName !== null).onClick(() => this.parentAction(() => this.createChildNote(file)))).addSeparator().addItem((item) => item.setTitle("Undo parent change").setIcon("undo-2").setDisabled(!this.relations.canUndo).onClick(() => this.parentAction(() => this.relations.undo())));
+  }
+  async createChildNote(parent) {
+    if (this.pendingChildName !== null)
+      throw new Error("A child note is already being created.");
+    const names = new Set(this.app.vault.getFiles().map((file) => file.basename.toLowerCase()));
+    let name = "Untitled child";
+    for (let suffix = 2; names.has(name.toLowerCase()); suffix++) {
+      name = `Untitled child ${suffix}`;
+    }
+    this.pendingChildName = name;
+    let created;
+    const ref = this.app.vault.on("create", (file) => {
+      if (!created && file instanceof import_obsidian6.TFile && file.extension === "md" && file.basename === name) {
+        created = file;
+      }
+    });
+    try {
+      await this.createFileForView(name);
+    } finally {
+      this.app.vault.offref(ref);
+      this.pendingChildName = null;
+    }
+    if (!created)
+      throw new Error(`Could not identify the new "${name}" note.`);
+    try {
+      await this.relations.setParent(created, parent);
+      this.revealParent(parent);
+    } catch (error) {
+      throw new Error(`Created "${created.path}", but could not assign its parent: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      if (!import_obsidian6.Platform.isPhone) {
+        const doc = this.rootEl.doc;
+        if (doc.querySelector(".bases-new-item-popover"))
+          doc.body.click();
+        this.openPagePanel(created);
+      }
+    }
+  }
   isPillProp(prop) {
     const bare = prop.includes(".") ? prop.split(".").slice(1).join(".").toLowerCase() : prop.toLowerCase();
-    const userParent = String(this.config.get("parentProperty") || "").toLowerCase().trim();
-    if (userParent && (bare === userParent || bare.replace(/[_\\-\\s]+/g, "") === userParent.replace(/[_\\-\\s]+/g, "")))
+    if (this.isParentProperty(prop))
       return true;
     for (const p of this.pills.pillProps) {
       const pBare = p.includes(".") ? p.split(".").slice(1).join(".").toLowerCase() : p.toLowerCase();
@@ -1897,6 +2207,25 @@ var NotionTableView = class extends import_obsidian4.BasesView {
     const isFileStat = prop.startsWith("file.ctime") || prop.startsWith("file.mtime") || prop.startsWith("file.path") || prop.startsWith("file.folder");
     const editable = !isFileStat;
     const propName = prop.includes(".") ? prop.split(".").slice(1).join(".") : prop;
+    if (this.isParentProperty(prop)) {
+      const parent = this.relations.parentOf(entry.file);
+      const button = td.createEl("button", {
+        cls: "ntn-parent-cell",
+        text: parent?.basename ?? "Choose parent\u2026",
+        attr: {
+          type: "button",
+          "aria-label": `Change parent of ${entry.file.basename}`,
+          title: parent?.path ?? "Choose a parent note"
+        }
+      });
+      if (parent)
+        this.applyPillColor(button, parent.basename);
+      button.addEventListener("click", (evt) => {
+        evt.stopPropagation();
+        this.pickParent(entry.file);
+      });
+      return;
+    }
     const isDatePropName = this.isDateProperty(prop, propName, value);
     const isPill = !isDatePropName && (this.isPillProp(prop) || value !== null && String(value).includes("[["));
     if (isPill) {
@@ -1926,7 +2255,7 @@ var NotionTableView = class extends import_obsidian4.BasesView {
       }
       return;
     }
-    if (value instanceof import_obsidian4.BooleanValue) {
+    if (value instanceof import_obsidian6.BooleanValue) {
       const cb = td.createEl("input", { type: "checkbox", cls: "ntn-checkbox" });
       cb.checked = value.isTruthy();
       if (editable) {
@@ -1957,7 +2286,7 @@ var NotionTableView = class extends import_obsidian4.BasesView {
     }
     if (!isFileProp) {
       td.addClass("ntn-editable");
-      const kind = value instanceof import_obsidian4.NumberValue ? "number" : isDate ? "date" : "text";
+      const kind = value instanceof import_obsidian6.NumberValue ? "number" : isDate ? "date" : "text";
       const handleEdit = (evt) => {
         if (!isDate) {
           const target = evt.target;
@@ -2036,8 +2365,30 @@ var NotionTableView = class extends import_obsidian4.BasesView {
     if (!propName || propName === "null" || propName === "undefined" || !propName.trim())
       return;
     try {
+      if (this.isParentProperty(propName) || propName.toLowerCase() === this.relations.property.toLowerCase()) {
+        const values = Array.isArray(value) ? value : [value];
+        if (values.length > 1)
+          throw new Error("A note can have only one parent.");
+        const raw = values[0];
+        let parent = null;
+        if (raw !== null && raw !== void 0 && raw !== "") {
+          if (typeof raw !== "string")
+            throw new Error("Choose a parent note or clear the parent.");
+          const text = raw.trim();
+          const link = text.match(/^\[\[([^\]|]+)(?:\|[^\]]*)?\]\]$/);
+          parent = this.app.metadataCache.getFirstLinkpathDest((0, import_obsidian6.getLinkpath)(link?.[1] ?? text), file.path);
+          if (!parent)
+            throw new Error(`Parent note "${text}" was not found.`);
+        }
+        await this.relations.setParent(file, parent);
+        this.revealParent(parent);
+        this.onDataUpdated();
+        return;
+      }
       await this.app.fileManager.processFrontMatter(file, (fm) => {
         for (const [k, v] of Object.entries(fm)) {
+          if (this.isParentProperty(k))
+            continue;
           if (k === "null" || k === "undefined" || v === null || v === "null" || v === void 0 || Array.isArray(v) && (v.length === 0 || v.length === 1 && (v[0] === null || v[0] === "null" || v[0] === ""))) {
             delete fm[k];
           }
@@ -2053,7 +2404,7 @@ var NotionTableView = class extends import_obsidian4.BasesView {
       this.onDataUpdated();
     } catch (e) {
       console.error(`${LOG_PREFIX} failed to write property`, propName, e);
-      new import_obsidian4.Notice(`Couldn't update "${propName}".`);
+      new import_obsidian6.Notice(e instanceof Error ? e.message : `Couldn't update "${propName}".`);
       this.onDataUpdated();
     }
   }
@@ -2074,11 +2425,11 @@ var NotionTableView = class extends import_obsidian4.BasesView {
     }
     const orig = menu.open.bind(menu);
     const patched = async (name, fmProc) => {
-      if (import_obsidian4.Platform.isPhone)
+      if (import_obsidian6.Platform.isPhone)
         return orig(name, fmProc);
       let created;
       const ref = this.app.vault.on("create", (file) => {
-        if (file instanceof import_obsidian4.TFile)
+        if (!created && file instanceof import_obsidian6.TFile && (!name || file.basename === name))
           created = file;
       });
       const body = this.rootEl.doc.body;
@@ -2090,7 +2441,7 @@ var NotionTableView = class extends import_obsidian4.BasesView {
         menu.close();
         body.removeClass("ntn-hide-new-popover");
       }
-      if (created)
+      if (created && name !== this.pendingChildName)
         this.openPagePanel(created);
     };
     menu.open = patched;
@@ -2107,13 +2458,13 @@ var NotionTableView = class extends import_obsidian4.BasesView {
    * of the small popover Obsidian anchors to the toolbar's New button.
    */
   async createAndOpenPage() {
-    if (import_obsidian4.Platform.isPhone || this.newButtonPatched) {
+    if (import_obsidian6.Platform.isPhone || this.newButtonPatched) {
       await this.createFileForView();
       return;
     }
     let created;
     const ref = this.app.vault.on("create", (file) => {
-      if (file instanceof import_obsidian4.TFile)
+      if (file instanceof import_obsidian6.TFile)
         created = file;
     });
     try {
@@ -2133,7 +2484,7 @@ var NotionTableView = class extends import_obsidian4.BasesView {
     new NotePageModal(this.app, file, {
       applyColor: (pill, text) => this.applyPillColor(pill, text),
       write: (f, propName, value) => this.writeProperty(f, propName, value),
-      isPillProp: (name) => this.pills.pillProps.has(`note.${name}`),
+      isPillProp: (name) => this.isParentProperty(name) || this.pills.pillProps.has(`note.${name}`),
       isListProp: (name) => this.pills.listProps.has(`note.${name}`),
       openSelect: (opts) => this.openSelectAt(opts),
       reanchorSelect: (anchor, filePath, propName) => void this.selectEditor?.reanchorIfMatches(
@@ -2164,6 +2515,10 @@ var NotionTableView = class extends import_obsidian4.BasesView {
    * result; lifetime stays with the view (outside-click / Esc / unload).
    */
   openSelectAt(opts) {
+    if (this.isParentProperty(opts.propName)) {
+      this.pickParent(opts.file, opts.onWrite);
+      return;
+    }
     if (this.selectEditor?.anchorEl === opts.anchor) {
       this.closeSelectMenu();
       return;
@@ -2236,10 +2591,10 @@ var NotionTableView = class extends import_obsidian4.BasesView {
 };
 
 // src/main.ts
-var NotionBasesPlugin = class extends import_obsidian5.Plugin {
+var NotionBasesPlugin = class extends import_obsidian7.Plugin {
   async onload() {
     if (typeof this.registerBasesView !== "function") {
-      new import_obsidian5.Notice("GoodBases: requires Obsidian 1.10.0+ (registerBasesView API missing).", 8e3);
+      new import_obsidian7.Notice("Chris Bases: requires Obsidian 1.10.2+ (registerBasesView API missing).", 8e3);
       return;
     }
     const ok = this.registerBasesView(NOTION_TABLE_VIEW, {
@@ -2249,7 +2604,7 @@ var NotionBasesPlugin = class extends import_obsidian5.Plugin {
       options: buildViewOptions
     });
     if (!ok) {
-      new import_obsidian5.Notice("GoodBases: view registration failed. Is the Bases core plugin enabled?", 8e3);
+      new import_obsidian7.Notice("Chris Bases: view registration failed. Enable Bases and disable Enhanced Bases or GoodBases.", 8e3);
     }
   }
 };

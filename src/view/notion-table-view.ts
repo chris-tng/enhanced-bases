@@ -76,19 +76,23 @@ import {
 	BasesPropertyId,
 	BasesView,
 	BooleanValue,
+	Menu,
 	Notice,
 	NumberValue,
 	Platform,
 	QueryController,
 	TFile,
 	setIcon,
+	getLinkpath,
 } from 'obsidian';
 import { LOG_PREFIX, NOTION_TABLE_VIEW } from '../constants';
 import { NotionColor, PinnedColors, applyColorVars, applyPillColor, colorByName } from '../lib/colors';
 import { PillDetection, computePillProps, parsePinnedColors } from '../lib/pills';
+import { ParentRelations } from '../lib/parent-relations';
 import { valueToStrings } from '../lib/values';
 import { NotePageModal, OpenSelectOpts } from './note-modal';
 import { SelectEditor } from './select-editor';
+import { ParentPicker } from './parent-picker';
 
 /**
  * Internal shape of the core toolbar's new-item menu (`QueryController.
@@ -475,6 +479,9 @@ export class NotionTableView extends BasesView {
 	private rootEl: HTMLElement;
 	/** The controller this view was created for (holds the core toolbar). */
 	private readonly queryCtrl: QueryController;
+	private readonly relations: ParentRelations;
+	private parentPicker: ParentPicker | null = null;
+	private pendingChildName: string | null = null;
 	/** True while the toolbar's New button is rerouted to the page panel. */
 	private newButtonPatched = false;
 	private customColumnOrder?: BasesPropertyId[];
@@ -490,6 +497,8 @@ export class NotionTableView extends BasesView {
 	constructor(controller: QueryController, parentEl: HTMLElement) {
 		super(controller);
 		this.queryCtrl = controller;
+		this.relations = new ParentRelations(this.app, () => this.config.get('parentProperty'));
+		this.register(() => this.parentPicker?.close());
 		this.rootEl = parentEl.createDiv({ cls: 'ntn-root' });
 		this.register(() => this.closeSelectMenu());
 		// when the view lives in a popout window (plain `document` would not).
@@ -509,58 +518,6 @@ export class NotionTableView extends BasesView {
 	}
 
 	
-	private buildGroupTree(entries: BasesEntry[]): EntryHierarchyNode[] {
-		const nodeMap = new Map<string, EntryHierarchyNode>();
-		const titleToNode = new Map<string, EntryHierarchyNode>();
-
-		for (const entry of entries) {
-			const node: EntryHierarchyNode = {
-				entry,
-				children: [],
-				level: 0,
-				hasChildren: false,
-			};
-			nodeMap.set(entry.file.path, node);
-			titleToNode.set(entry.file.basename.toLowerCase(), node);
-		}
-
-		const roots: EntryHierarchyNode[] = [];
-
-		for (const node of nodeMap.values()) {
-			const fm = (this.app.metadataCache.getFileCache(node.entry.file)?.frontmatter || {}) as Record<string, unknown>;
-			const rawParent = fm.parent || fm.Parent || fm.parent_item || fm.subtask_of;
-			let parentStr: string | null = null;
-			if (rawParent) {
-				const str = String(rawParent).trim();
-				const match = str.match(/^\[\[([^\]|]+)(?:\|[^\]]+)?\]\]$/);
-				parentStr = match ? match[1].trim() : str.replace(/\.md$/i, '').trim();
-			}
-
-			if (parentStr) {
-				const parentNode = titleToNode.get(parentStr.toLowerCase());
-				if (parentNode && parentNode.entry.file.path !== node.entry.file.path) {
-					parentNode.children.push(node);
-					parentNode.hasChildren = true;
-				} else {
-					roots.push(node);
-				}
-			} else {
-				roots.push(node);
-			}
-		}
-
-		function setLevels(nodes: EntryHierarchyNode[], lvl: number) {
-			for (const n of nodes) {
-				n.level = lvl;
-				if (n.children.length > 0) {
-					setLevels(n.children, lvl + 1);
-				}
-			}
-		}
-		setLevels(roots, 0);
-
-		return roots;
-	}
 
 	
 	private openGroupColorPicker(anchorEl: HTMLElement, groupKey: string): void {
@@ -687,67 +644,47 @@ export class NotionTableView extends BasesView {
 	
 	private buildUnifiedHierarchyTree(entries: BasesEntry[]): EntryHierarchyNode[] {
 		const entryIndexMap = new Map<string, number>();
-		entries.forEach((e, idx) => entryIndexMap.set(e.file.path.toLowerCase(), idx));
-
+		entries.forEach((e, idx) => entryIndexMap.set(e.file.path, idx));
 		const nodeMap = new Map<string, EntryHierarchyNode>();
-		const titleToNode = new Map<string, EntryHierarchyNode>();
-
 		for (const entry of entries) {
-			const node: EntryHierarchyNode = {
+			nodeMap.set(entry.file.path, {
 				entry,
 				children: [],
 				level: 0,
 				hasChildren: false,
-			};
-			nodeMap.set(entry.file.path.toLowerCase(), node);
-			titleToNode.set(entry.file.basename.toLowerCase(), node);
+			});
+		}
+
+		const parentPaths = new Map<string, string>();
+		for (const node of nodeMap.values()) {
+			const parent = this.relations.parentOf(node.entry.file);
+			if (parent && nodeMap.has(parent.path)) {
+				parentPaths.set(node.entry.file.path, parent.path);
+			}
+		}
+		// Imported cycles must not hide notes: break one display edge, never edit files.
+		const visited = new Set<string>();
+		for (const path of nodeMap.keys()) {
+			const trail = new Set<string>();
+			let cursor: string | undefined = path;
+			while (cursor !== undefined && !visited.has(cursor)) {
+				if (trail.has(cursor)) {
+					parentPaths.delete(cursor);
+					break;
+				}
+				trail.add(cursor);
+				cursor = parentPaths.get(cursor);
+			}
+			for (const item of trail) visited.add(item);
 		}
 
 		const roots: EntryHierarchyNode[] = [];
-
-		const userParentProp = String(this.config.get('parentProperty') || '').toLowerCase().trim();
-		const normUserParent = userParentProp.replace(/[_\\-\\s]+/g, '');
-
-		for (const node of nodeMap.values()) {
-			const fm = (this.app.metadataCache.getFileCache(node.entry.file)?.frontmatter || {}) as Record<string, unknown>;
-			let rawParent: unknown = null;
-
-			if (userParentProp) {
-				for (const k of Object.keys(fm)) {
-					const normK = k.toLowerCase().replace(/[_\\-\\s]+/g, '');
-					if (k.toLowerCase().trim() === userParentProp || normK === normUserParent) {
-						rawParent = fm[k];
-						break;
-					}
-				}
-			}
-
-			if (!rawParent) {
-				rawParent = fm['parent item'] || fm['Parent Item'] || fm['parent_item'] || fm['Parent_Item'] || fm.parent || fm.Parent || fm['parent-item'] || fm.subtask_of || fm['subtask of'];
-				if (!rawParent) {
-					for (const k of Object.keys(fm)) {
-						const normK = k.toLowerCase().replace(/[_\\-\\s]+/g, '');
-						if (normK === 'parentitem' || normK === 'parent' || normK === 'subtaskof' || normK === 'parenttask') {
-							rawParent = fm[k];
-							break;
-						}
-					}
-				}
-			}
-
-			let parentStr: string | null = null;
-			if (rawParent) {
-				parentStr = cleanWikilinkTitle(rawParent);
-			}
-
-			if (parentStr) {
-				const parentNode = titleToNode.get(parentStr.toLowerCase()) || nodeMap.get(parentStr.toLowerCase() + '.md');
-				if (parentNode && parentNode.entry.file.path.toLowerCase() !== node.entry.file.path.toLowerCase()) {
-					parentNode.children.push(node);
-					parentNode.hasChildren = true;
-				} else {
-					roots.push(node);
-				}
+		for (const [path, node] of nodeMap) {
+			const parentPath = parentPaths.get(path);
+			const parent = parentPath === undefined ? undefined : nodeMap.get(parentPath);
+			if (parent) {
+				parent.children.push(node);
+				parent.hasChildren = true;
 			} else {
 				roots.push(node);
 			}
@@ -777,8 +714,8 @@ export class NotionTableView extends BasesView {
 					}
 					if (cmp !== 0) return this.sortDir === 'desc' ? -cmp : cmp;
 				}
-				const idxA = entryIndexMap.get(a.entry.file.path.toLowerCase()) ?? 999999;
-				const idxB = entryIndexMap.get(b.entry.file.path.toLowerCase()) ?? 999999;
+				const idxA = entryIndexMap.get(a.entry.file.path) ?? 999999;
+				const idxB = entryIndexMap.get(b.entry.file.path) ?? 999999;
 				return idxA - idxB;
 			});
 			for (const n of nodes) {
@@ -1026,6 +963,11 @@ export class NotionTableView extends BasesView {
 		const isExpanded = this.expandedPaths.has(entry.file.path);
 
 		const tr = tbody.createEl('tr', { cls: 'ntn-row' });
+		tr.addEventListener('contextmenu', (evt) => {
+			evt.preventDefault();
+			evt.stopPropagation();
+			this.rowMenu(entry.file).showAtMouseEvent(evt);
+		});
 
 		// Title cell: caret toggle + indent + page icon + name + subcount + hover OPEN button
 		const titleTd = tr.createEl('td', { cls: 'ntn-td ntn-col-title' });
@@ -1090,6 +1032,25 @@ export class NotionTableView extends BasesView {
 			}
 		});
 
+		const actions = titleWrap.createEl('button', {
+			cls: 'ntn-row-actions',
+			attr: {
+				type: 'button',
+				'aria-label': `Actions for ${entry.file.basename}`,
+				'aria-haspopup': 'menu',
+				title: 'Row actions',
+			},
+		});
+		setIcon(actions, 'ellipsis');
+		actions.addEventListener('click', (evt) => {
+			evt.stopPropagation();
+			const rect = actions.getBoundingClientRect();
+			this.rowMenu(entry.file).showAtPosition(
+				{ x: rect.left, y: rect.bottom },
+				this.rootEl.doc,
+			);
+		});
+
 		for (const prop of props) {
 			const td = tr.createEl('td', { cls: 'ntn-td' });
 			this.renderCell(td, entry, prop);
@@ -1103,10 +1064,103 @@ export class NotionTableView extends BasesView {
 		}
 	}
 
+	private isParentProperty(prop: string): boolean {
+		const bare = prop.replace(/^note\./, '');
+		const configured = this.config.get('parentProperty');
+		if (typeof configured === 'string' && configured.trim()) {
+			return bare === this.relations.property;
+		}
+		return ['parentitem', 'parent', 'subtaskof', 'parenttask']
+			.includes(bare.toLowerCase().replace(/[\s_-]+/g, ''));
+	}
+
+	private async parentAction(action: () => Promise<void>): Promise<void> {
+		try {
+			await action();
+		} catch (error) {
+			new Notice(error instanceof Error ? error.message : 'Could not change the parent.');
+		} finally {
+			this.onDataUpdated();
+		}
+	}
+
+	private revealParent(parent: TFile | null): void {
+		const seen = new Set<string>();
+		while (parent && !seen.has(parent.path)) {
+			seen.add(parent.path);
+			this.expandedPaths.add(parent.path);
+			parent = this.relations.parentOf(parent);
+		}
+	}
+
+	private pickParent(file: TFile, onWrite?: () => void): void {
+		void this.parentAction(async () => {
+			this.closeSelectMenu();
+			this.parentPicker?.close();
+			this.parentPicker = new ParentPicker(this.app, this.relations.candidates(file), (parent) => {
+				void this.parentAction(async () => {
+					await this.relations.setParent(file, parent);
+					this.revealParent(parent);
+					onWrite?.();
+				});
+			});
+			this.parentPicker.open();
+		});
+	}
+
+	private rowMenu(file: TFile): Menu {
+		return new Menu()
+			.addItem((item) => item.setTitle('Move under…').setIcon('folder-input')
+				.onClick(() => this.pickParent(file)))
+			.addItem((item) => item.setTitle('Make top-level').setIcon('outdent')
+				.onClick(() => this.parentAction(() => this.relations.setParent(file, null))))
+			.addItem((item) => item.setTitle('Add child').setIcon('plus')
+				.setDisabled(this.pendingChildName !== null)
+				.onClick(() => this.parentAction(() => this.createChildNote(file))))
+			.addSeparator()
+			.addItem((item) => item.setTitle('Undo parent change').setIcon('undo-2')
+				.setDisabled(!this.relations.canUndo)
+				.onClick(() => this.parentAction(() => this.relations.undo())));
+	}
+
+	private async createChildNote(parent: TFile): Promise<void> {
+		if (this.pendingChildName !== null) throw new Error('A child note is already being created.');
+		const names = new Set(this.app.vault.getFiles().map((file) => file.basename.toLowerCase()));
+		let name = 'Untitled child';
+		for (let suffix = 2; names.has(name.toLowerCase()); suffix++) {
+			name = `Untitled child ${suffix}`;
+		}
+		this.pendingChildName = name;
+		let created: TFile | undefined;
+		const ref = this.app.vault.on('create', (file) => {
+			if (!created && file instanceof TFile && file.extension === 'md' && file.basename === name) {
+				created = file;
+			}
+		});
+		try {
+			await this.createFileForView(name);
+		} finally {
+			this.app.vault.offref(ref);
+			this.pendingChildName = null;
+		}
+		if (!created) throw new Error(`Could not identify the new "${name}" note.`);
+		try {
+			await this.relations.setParent(created, parent);
+			this.revealParent(parent);
+		} catch (error) {
+			throw new Error(`Created "${created.path}", but could not assign its parent: ${error instanceof Error ? error.message : String(error)}`);
+		} finally {
+			if (!Platform.isPhone) {
+				const doc = this.rootEl.doc;
+				if (doc.querySelector('.bases-new-item-popover')) doc.body.click();
+				this.openPagePanel(created);
+			}
+		}
+	}
+
 		private isPillProp(prop: BasesPropertyId): boolean {
 		const bare = prop.includes('.') ? prop.split('.').slice(1).join('.').toLowerCase() : prop.toLowerCase();
-		const userParent = String(this.config.get('parentProperty') || '').toLowerCase().trim();
-		if (userParent && (bare === userParent || bare.replace(/[_\\-\\s]+/g, '') === userParent.replace(/[_\\-\\s]+/g, ''))) return true;
+		if (this.isParentProperty(prop)) return true;
 		for (const p of this.pills.pillProps) {
 			const pBare = p.includes('.') ? p.split('.').slice(1).join('.').toLowerCase() : p.toLowerCase();
 			if (pBare === bare) return true;
@@ -1152,6 +1206,25 @@ export class NotionTableView extends BasesView {
 		const value = entry.getValue(prop);
 		const isFileStat = prop.startsWith('file.ctime') || prop.startsWith('file.mtime') || prop.startsWith('file.path') || prop.startsWith('file.folder'); const editable = !isFileStat;
 		const propName = prop.includes('.') ? prop.split('.').slice(1).join('.') : prop;
+
+		if (this.isParentProperty(prop)) {
+			const parent = this.relations.parentOf(entry.file);
+			const button = td.createEl('button', {
+				cls: 'ntn-parent-cell',
+				text: parent?.basename ?? 'Choose parent…',
+				attr: {
+					type: 'button',
+					'aria-label': `Change parent of ${entry.file.basename}`,
+					title: parent?.path ?? 'Choose a parent note',
+				},
+			});
+			if (parent) this.applyPillColor(button, parent.basename);
+			button.addEventListener('click', (evt) => {
+				evt.stopPropagation();
+				this.pickParent(entry.file);
+			});
+			return;
+		}
 
 		const isDatePropName = this.isDateProperty(prop, propName, value);
 
@@ -1317,9 +1390,28 @@ export class NotionTableView extends BasesView {
 	private async writeProperty(file: TFile, propName: string, value: unknown): Promise<void> {
 		if (!propName || propName === 'null' || propName === 'undefined' || !propName.trim()) return;
 		try {
+			if (this.isParentProperty(propName) || propName.toLowerCase() === this.relations.property.toLowerCase()) {
+				const values = Array.isArray(value) ? value : [value];
+				if (values.length > 1) throw new Error('A note can have only one parent.');
+				const raw = values[0];
+				let parent: TFile | null = null;
+				if (raw !== null && raw !== undefined && raw !== '') {
+					if (typeof raw !== 'string') throw new Error('Choose a parent note or clear the parent.');
+					const text = raw.trim();
+					const link = text.match(/^\[\[([^\]|]+)(?:\|[^\]]*)?\]\]$/);
+					parent = this.app.metadataCache.getFirstLinkpathDest(getLinkpath(link?.[1] ?? text), file.path);
+					if (!parent) throw new Error(`Parent note "${text}" was not found.`);
+				}
+				await this.relations.setParent(file, parent);
+				this.revealParent(parent);
+				this.onDataUpdated();
+				return;
+			}
 			await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
 				// Sweep and clean up any keys in frontmatter whose value is null, 'null', or empty
 				for (const [k, v] of Object.entries(fm)) {
+					// A cleared parent may intentionally mask a legacy alias.
+					if (this.isParentProperty(k)) continue;
 					if (k === 'null' || k === 'undefined' || v === null || v === 'null' || v === undefined || (Array.isArray(v) && (v.length === 0 || (v.length === 1 && (v[0] === null || v[0] === 'null' || v[0] === ''))))) {
 						delete fm[k];
 					}
@@ -1337,7 +1429,7 @@ export class NotionTableView extends BasesView {
 			this.onDataUpdated();
 		} catch (e) {
 			console.error(`${LOG_PREFIX} failed to write property`, propName, e);
-			new Notice(`Couldn't update "${propName}".`);
+			new Notice(e instanceof Error ? e.message : `Couldn't update "${propName}".`);
 			this.onDataUpdated();
 		}
 	}
@@ -1367,7 +1459,7 @@ export class NotionTableView extends BasesView {
 			if (Platform.isPhone) return orig(name, fmProc);
 			let created: TFile | undefined;
 			const ref = this.app.vault.on('create', (file) => {
-				if (file instanceof TFile) created = file;
+				if (!created && file instanceof TFile && (!name || file.basename === name)) created = file;
 			});
 			// Keep the core popover invisible for the instant it exists.
 			const body = this.rootEl.doc.body;
@@ -1381,7 +1473,7 @@ export class NotionTableView extends BasesView {
 				menu.close(); // tear down the hidden popover
 				body.removeClass('ntn-hide-new-popover');
 			}
-			if (created) this.openPagePanel(created);
+			if (created && name !== this.pendingChildName) this.openPagePanel(created);
 		};
 
 		menu.open = patched;
@@ -1434,7 +1526,7 @@ export class NotionTableView extends BasesView {
 			applyColor: (pill, text) => this.applyPillColor(pill, text),
 			write: (f, propName, value) => this.writeProperty(f, propName, value),
 			isPillProp: (name) =>
-				this.pills.pillProps.has(`note.${name}` as BasesPropertyId),
+				this.isParentProperty(name) || this.pills.pillProps.has(`note.${name}` as BasesPropertyId),
 			isListProp: (name) =>
 				this.pills.listProps.has(`note.${name}` as BasesPropertyId),
 			openSelect: (opts) => this.openSelectAt(opts),
@@ -1473,6 +1565,10 @@ export class NotionTableView extends BasesView {
 	 * result; lifetime stays with the view (outside-click / Esc / unload).
 	 */
 	private openSelectAt(opts: OpenSelectOpts): void {
+		if (this.isParentProperty(opts.propName)) {
+			this.pickParent(opts.file, opts.onWrite);
+			return;
+		}
 		// Clicking the element whose menu is already open toggles it shut.
 		if (this.selectEditor?.anchorEl === opts.anchor) {
 			this.closeSelectMenu();

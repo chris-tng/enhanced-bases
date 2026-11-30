@@ -11,7 +11,7 @@ import { NotionTableView } from './view/notion-table-view';
 export default class NotionBasesPlugin extends Plugin {
 	async onload() {
 		if (typeof this.registerBasesView !== 'function') {
-			new Notice('GoodBases: requires Obsidian 1.10.0+ (registerBasesView API missing).', 8000);
+			new Notice('Chris Bases: requires Obsidian 1.10.2+ (registerBasesView API missing).', 8000);
 			return;
 		}
 		const ok = this.registerBasesView(NOTION_TABLE_VIEW, {
@@ -22,7 +22,7 @@ export default class NotionBasesPlugin extends Plugin {
 			options: buildViewOptions,
 		});
 		if (!ok) {
-			new Notice('GoodBases: view registration failed. Is the Bases core plugin enabled?', 8000);
+			new Notice('Chris Bases: view registration failed. Enable Bases and disable Enhanced Bases or GoodBases.', 8000);
 		}
 	}
 }

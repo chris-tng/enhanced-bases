@@ -1,11 +1,12 @@
 {
-  "name": "enhanced-bases",
-  "version": "1.0.3",
-  "description": "Original GoodBases Enhanced.",
+  "name": "chris-bases",
+  "version": "1.1.0",
+  "description": "Notion-style Bases with searchable parents and safe hierarchy actions.",
   "main": "main.js",
   "scripts": {
     "dev": "node esbuild.config.mjs",
-    "build": "node esbuild.config.mjs production"
+    "build": "node esbuild.config.mjs production",
+    "check": "tsc --noEmit"
   },
   "keywords": [
     "obsidian",
@@ -15,7 +16,7 @@
     "table",
     "hierarchy"
   ],
-  "author": "UmbertoFrancesco (Enhanced by Vishwas Upponi)",
+  "author": "chris-tng; upstream: UmbertoFrancesco and Vishwas Upponi",
   "license": "MIT",
   "devDependencies": {
     "@types/node": "^20.11.0",

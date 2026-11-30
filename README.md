@@ -1,13 +1,29 @@
-# Enhanced Bases for Obsidian
+# Chris Bases for Obsidian
 
-[![Latest Release](https://img.shields.io/github/v/release/vishwasupponi/enhanced-bases?color=3b82f6&label=Version)](https://github.com/vishwasupponi/enhanced-bases/releases/latest)
+Personal fork of [Enhanced Bases](https://github.com/vishwasupponi/enhanced-bases), adding searchable parent selection and hierarchy editing to its Notion-style Base view.
+
+[![Latest Release](https://img.shields.io/github/v/release/chris-tng/enhanced-bases?color=3b82f6&label=Version)](https://github.com/chris-tng/enhanced-bases/releases/latest)
 [![Obsidian](https://img.shields.io/badge/Obsidian-v1.10.2%2B-7C3AED.svg)](https://obsidian.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](LICENSE)
 
 > [!NOTE]
-> **Safe & Non-Destructive**: This plugin operates strictly at the UI display level. It **never modifies, edits, alters, or writes to any files or notes** in your vault on its own (changes only occur when you explicitly edit cells or content yourself).
+> Parent changes update only the configured parent property. The plugin does not move note files or rewrite their bodies.
 
-Original GoodBases Enhanced. A Notion-styled database view for your Obsidian vault.
+The plugin ID is `chris-bases`. Its view ID remains `notion-table`, so existing Base configurations keep working. Disable Enhanced Bases and GoodBases before enabling this fork: they register the same view type.
+
+## Hierarchy editing
+
+Use the row's action button or context menu to organize notes without opening frontmatter.
+
+- **Move under…** searches notes by name and path, then sets the selected parent.
+- **Make top-level** clears the configured parent property.
+- **Add child** uses the native Base creation flow, preserving its folder and filter-derived properties, then assigns the selected parent.
+- **Undo parent change** restores earlier parent assignments in the current view session. Undoing Add child's parent assignment detaches the new note; it never deletes its contents.
+- The Parent cell uses the same searchable note picker. Self-parenting and cyclic ancestry are rejected; folder paths distinguish notes with the same name.
+
+For a visible Parent picker, show `note.parent` beside the title and set the view's **Parent property name** to `note.parent`. Add `parent` to **Properties to show as colored pills**. Use a single note link, for example `parent: "[[Concepts/Parent Note]]"`.
+
+History is local to the open view and is not persisted or synced. Undo refuses to overwrite a later edit to the parent property.
 
 ---
 
@@ -42,19 +58,16 @@ Original GoodBases Enhanced. A Notion-styled database view for your Obsidian vau
 
 ---
 
-## 🚀 Installation
+## Installation
 
-### From Obsidian Community Plugins *(Recommended)*
-1. In Obsidian, navigate to **Settings** → **Community plugins**.
-2. Turn off **Restricted mode** if prompted.
-3. Click **Browse** and search for **Enhanced Bases**.
-4. Click **Install**, then click **Enable**.
+Install this fork manually; it is not the upstream Community Plugins entry.
 
-### Manual Installation
-1. Download `main.js`, `manifest.json`, and `styles.css` from the [Latest Release](https://github.com/vishwasupponi/enhanced-bases/releases/latest).
-2. Inside your Obsidian vault, navigate to `.obsidian/plugins/`.
-3. Create a folder named `enhanced-bases` and copy the downloaded files into it.
-4. Go to **Settings** → **Community plugins**, click **Reload plugins**, and enable **Enhanced Bases**.
+1. Download `main.js`, `manifest.json`, and `styles.css` from the [fork's releases](https://github.com/chris-tng/enhanced-bases/releases).
+2. Copy them into `<vault>/.obsidian/plugins/chris-bases/`.
+3. Disable **Enhanced Bases** and **GoodBases** in Community plugins.
+4. Reload Obsidian and enable **Chris Bases**. Existing `notion-table` views remain unchanged.
+
+The manifest permits desktop and mobile use. Sync the plugin files and enabled-plugin list if you want it available on another device.
 
 ---
 
@@ -81,10 +94,13 @@ Massive thanks to Umberto for providing the incredible foundational code for thi
 
 ## 🛠️ Development
 
-To build the plugin from source:
+Install the existing dependencies, typecheck, then build the installable `main.js` bundle.
+
 ```bash
-npm install
-npm run build
+bun install --frozen-lockfile
+bun src/lib/parent-relation-helpers.test.ts
+bun run check
+bun run build
 ```
 
 ---

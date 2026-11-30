@@ -1,10 +1,10 @@
 {
-	"id": "enhanced-bases",
-	"name": "Enhanced Bases",
-	"version": "1.0.3",
+	"id": "chris-bases",
+	"name": "Chris Bases",
+	"version": "1.1.0",
 	"minAppVersion": "1.10.2",
-	"description": "Original GoodBases Enhanced.",
-	"author": "UmbertoFrancesco (Enhanced by Vishwas Upponi)",
-	"authorUrl": "https://github.com/vishwasupponi",
+	"description": "Notion-style Bases with searchable parents and safe hierarchy actions.",
+	"author": "chris-tng; upstream: UmbertoFrancesco and Vishwas Upponi",
+	"authorUrl": "https://github.com/chris-tng/enhanced-bases",
 	"isDesktopOnly": false
 }
