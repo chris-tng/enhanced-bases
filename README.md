@@ -16,6 +16,7 @@ The plugin ID is `chris-bases`. Its view ID remains `notion-table`, so existing 
 Use the row's action button or context menu to organize notes without opening frontmatter.
 
 - **Move under…** searches notes by name and path, then sets the selected parent.
+- **Drag a row handle onto another note** to make the dragged note its child. Valid targets highlight; self and descendant targets are blocked. Children remain attached to the moved note. Click the handle or focus it and press Enter to use the Parent picker instead, including on touch devices.
 - **Make top-level** clears the configured parent property.
 - **Add child** uses the native Base creation flow, preserving its folder and filter-derived properties, then assigns the selected parent.
 - **Undo parent change** restores earlier parent assignments in the current view session. Undoing Add child's parent assignment detaches the new note; it never deletes its contents.
@@ -24,6 +25,8 @@ Use the row's action button or context menu to organize notes without opening fr
 For a visible Parent picker, show `note.parent` beside the title and set the view's **Parent property name** to `note.parent`. Add `parent` to **Properties to show as colored pills**. Use a single note link, for example `parent: "[[Concepts/Parent Note]]"`.
 
 History is local to the open view and is not persisted or synced. Undo refuses to overwrite a later edit to the parent property.
+
+Dragging changes only the parent relationship, not sibling order. Existing sorting continues to determine row positions; when sorting displays a flat list, the Parent column still shows the new relationship. Column-header dragging remains independent.
 
 ---
 

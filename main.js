@@ -1588,6 +1588,7 @@ var NotionTableView = class extends import_obsidian6.BasesView {
     this.sortDir = null;
     this.wasResizingJustNow = false;
     this.draggedProp = null;
+    this.rowDrag = null;
     this.queryCtrl = controller;
     this.relations = new ParentRelations(this.app, () => this.config.get("parentProperty"));
     this.register(() => this.parentPicker?.close());
@@ -1812,6 +1813,7 @@ var NotionTableView = class extends import_obsidian6.BasesView {
   onDataUpdated() {
     this.patchToolbarNew();
     const root = this.rootEl;
+    this.clearRowDrag();
     root.empty();
     root.toggleClass("ntn-wrap", this.config.get("wrapCells") !== false);
     root.toggleClass("ntn-vlines", this.config.get("verticalLines") !== false);
@@ -2001,6 +2003,7 @@ var NotionTableView = class extends import_obsidian6.BasesView {
     });
     const titleTd = tr.createEl("td", { cls: "ntn-td ntn-col-title" });
     const titleWrap = titleTd.createDiv({ cls: "ntn-title-wrap" });
+    this.attachRowDrag(tr, titleWrap, entry.file);
     if (node.level > 0) {
       const spacer = titleWrap.createSpan({ cls: "ntn-indent-spacer" });
       spacer.setCssStyles({ width: `${node.level * 20}px` });
@@ -2080,6 +2083,77 @@ var NotionTableView = class extends import_obsidian6.BasesView {
         this.renderNodeRow(tbody, child, props);
       }
     }
+  }
+  clearRowDrag() {
+    if (!this.rowDrag)
+      return;
+    this.rowDrag = null;
+    this.rootEl.querySelectorAll(".ntn-row-dragging, .ntn-row-drop-target").forEach((row) => row.classList.remove("ntn-row-dragging", "ntn-row-drop-target"));
+  }
+  attachRowDrag(row, title, file) {
+    const handle = title.createEl("button", {
+      cls: "ntn-row-handle",
+      attr: {
+        type: "button",
+        draggable: "true",
+        "aria-label": `Move ${file.basename} under another note`,
+        title: `Drag ${file.path} onto a note, or click to choose a parent`
+      }
+    });
+    (0, import_obsidian6.setIcon)(handle, "grip-vertical");
+    handle.addEventListener("click", (evt) => {
+      evt.stopPropagation();
+      this.pickParent(file);
+    });
+    handle.addEventListener("dragstart", (evt) => {
+      evt.stopPropagation();
+      if (!evt.dataTransfer)
+        return;
+      this.clearRowDrag();
+      try {
+        this.rowDrag = {
+          file,
+          targets: new Set(this.relations.candidates(file).map((parent) => parent.path))
+        };
+        evt.dataTransfer.setData("application/x-chris-bases-row", file.path);
+        evt.dataTransfer.effectAllowed = "move";
+        row.addClass("ntn-row-dragging");
+      } catch (error) {
+        evt.preventDefault();
+        this.clearRowDrag();
+        new import_obsidian6.Notice(error instanceof Error ? error.message : "Could not start moving the note.");
+      }
+    });
+    handle.addEventListener("dragend", () => this.clearRowDrag());
+    row.addEventListener("dragover", (evt) => {
+      if (!this.rowDrag)
+        return;
+      evt.stopPropagation();
+      const allowed = this.rowDrag.targets.has(file.path);
+      if (evt.dataTransfer)
+        evt.dataTransfer.dropEffect = allowed ? "move" : "none";
+      row.toggleClass("ntn-row-drop-target", allowed);
+      if (allowed)
+        evt.preventDefault();
+    });
+    row.addEventListener("dragleave", (evt) => {
+      if (!row.contains(evt.relatedTarget))
+        row.removeClass("ntn-row-drop-target");
+    });
+    row.addEventListener("drop", (evt) => {
+      const dragged = this.rowDrag;
+      if (!dragged)
+        return;
+      evt.preventDefault();
+      evt.stopPropagation();
+      this.clearRowDrag();
+      if (!dragged.targets.has(file.path))
+        return;
+      void this.parentAction(async () => {
+        await this.relations.setParent(dragged.file, file);
+        this.revealParent(file);
+      });
+    });
   }
   isParentProperty(prop) {
     const bare = prop.replace(/^note\./, "");

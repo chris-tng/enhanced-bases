@@ -492,6 +492,7 @@ export class NotionTableView extends BasesView {
 	private sortDir: 'asc' | 'desc' | null = null;
 	private wasResizingJustNow = false;
 	private draggedProp: BasesPropertyId | null = null;
+	private rowDrag: { file: TFile; targets: Set<string> } | null = null;
 
 
 	constructor(controller: QueryController, parentEl: HTMLElement) {
@@ -751,6 +752,7 @@ export class NotionTableView extends BasesView {
 		this.patchToolbarNew();
 
 		const root = this.rootEl;
+		this.clearRowDrag();
 		root.empty();
 
 		// Default-on: only an explicit `false` turns wrapping off (mirrors verticalLines).
@@ -972,6 +974,7 @@ export class NotionTableView extends BasesView {
 		// Title cell: caret toggle + indent + page icon + name + subcount + hover OPEN button
 		const titleTd = tr.createEl('td', { cls: 'ntn-td ntn-col-title' });
 		const titleWrap = titleTd.createDiv({ cls: 'ntn-title-wrap' });
+		this.attachRowDrag(tr, titleWrap, entry.file);
 
 		// Indentation spacer
 		if (node.level > 0) {
@@ -1062,6 +1065,72 @@ export class NotionTableView extends BasesView {
 				this.renderNodeRow(tbody, child, props);
 			}
 		}
+	}
+
+	private clearRowDrag(): void {
+		if (!this.rowDrag) return;
+		this.rowDrag = null;
+		this.rootEl.querySelectorAll('.ntn-row-dragging, .ntn-row-drop-target')
+			.forEach(row => row.classList.remove('ntn-row-dragging', 'ntn-row-drop-target'));
+	}
+
+	private attachRowDrag(row: HTMLElement, title: HTMLElement, file: TFile): void {
+		const handle = title.createEl('button', {
+			cls: 'ntn-row-handle',
+			attr: {
+				type: 'button',
+				draggable: 'true',
+				'aria-label': `Move ${file.basename} under another note`,
+				title: `Drag ${file.path} onto a note, or click to choose a parent`,
+			},
+		});
+		setIcon(handle, 'grip-vertical');
+		handle.addEventListener('click', evt => {
+			evt.stopPropagation();
+			this.pickParent(file);
+		});
+		handle.addEventListener('dragstart', evt => {
+			evt.stopPropagation();
+			if (!evt.dataTransfer) return;
+			this.clearRowDrag();
+			try {
+				this.rowDrag = {
+					file,
+					targets: new Set(this.relations.candidates(file).map(parent => parent.path)),
+				};
+				evt.dataTransfer.setData('application/x-chris-bases-row', file.path);
+				evt.dataTransfer.effectAllowed = 'move';
+				row.addClass('ntn-row-dragging');
+			} catch (error) {
+				evt.preventDefault();
+				this.clearRowDrag();
+				new Notice(error instanceof Error ? error.message : 'Could not start moving the note.');
+			}
+		});
+		handle.addEventListener('dragend', () => this.clearRowDrag());
+		row.addEventListener('dragover', evt => {
+			if (!this.rowDrag) return;
+			evt.stopPropagation();
+			const allowed = this.rowDrag.targets.has(file.path);
+			if (evt.dataTransfer) evt.dataTransfer.dropEffect = allowed ? 'move' : 'none';
+			row.toggleClass('ntn-row-drop-target', allowed);
+			if (allowed) evt.preventDefault();
+		});
+		row.addEventListener('dragleave', evt => {
+			if (!row.contains(evt.relatedTarget as Node | null)) row.removeClass('ntn-row-drop-target');
+		});
+		row.addEventListener('drop', evt => {
+			const dragged = this.rowDrag;
+			if (!dragged) return;
+			evt.preventDefault();
+			evt.stopPropagation();
+			this.clearRowDrag();
+			if (!dragged.targets.has(file.path)) return;
+			void this.parentAction(async () => {
+				await this.relations.setParent(dragged.file, file);
+				this.revealParent(file);
+			});
+		});
 	}
 
 	private isParentProperty(prop: string): boolean {

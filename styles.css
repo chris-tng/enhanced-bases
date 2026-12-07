@@ -233,7 +233,8 @@
 }
 
 /* Always visible: row actions must work without hover, including touch. */
-.ntn-root .ntn-row-actions {
+.ntn-root .ntn-row-actions,
+.ntn-root .ntn-row-handle {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -250,7 +251,26 @@
 	cursor: pointer;
 }
 
-.ntn-root .ntn-row-actions:hover {
+.ntn-root .ntn-row-handle {
+	margin-left: 0;
+	cursor: grab;
+}
+
+.ntn-root .ntn-row-handle:active {
+	cursor: grabbing;
+}
+
+.ntn-row-dragging {
+	opacity: 0.5;
+}
+
+.ntn-row-drop-target {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: -2px;
+}
+
+.ntn-root .ntn-row-actions:hover,
+.ntn-root .ntn-row-handle:hover {
 	background: var(--background-modifier-hover);
 	color: var(--text-normal);
 }
@@ -270,6 +290,7 @@
 }
 
 .ntn-root .ntn-row-actions:focus-visible,
+.ntn-root .ntn-row-handle:focus-visible,
 .ntn-root .ntn-parent-cell:focus-visible {
 	outline: 2px solid var(--interactive-accent);
 	outline-offset: 2px;
@@ -282,7 +303,8 @@
 }
 
 @media (pointer: coarse) {
-	.ntn-root .ntn-row-actions {
+	.ntn-root .ntn-row-actions,
+	.ntn-root .ntn-row-handle {
 		flex-basis: 44px;
 		width: 44px;
 		height: 44px;
