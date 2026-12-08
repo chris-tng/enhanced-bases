@@ -18,7 +18,7 @@ Use the row's action button or context menu to organize notes without opening fr
 - **Move under…** searches notes by name and path, then sets the selected parent.
 - **Drag a row handle onto another note** to make the dragged note its child. Valid targets highlight; self and descendant targets are blocked. Children remain attached to the moved note. Click the handle or focus it and press Enter to use the Parent picker instead, including on touch devices.
 - **Make top-level** clears the configured parent property.
-- **Add child** uses the native Base creation flow, preserving its folder and filter-derived properties, then assigns the selected parent.
+- **Add child** is available as a visible **+** beside each row's action menu, including notes without children. It uses the native Base creation flow, preserving its folder and filter-derived properties, then assigns the selected parent and expands its branch. The context-menu action remains available.
 - **Undo parent change** restores earlier parent assignments in the current view session. Undoing Add child's parent assignment detaches the new note; it never deletes its contents.
 - The Parent cell uses the same searchable note picker. Self-parenting and cyclic ancestry are rejected; folder paths distinguish notes with the same name.
 
@@ -27,6 +27,8 @@ For a visible Parent picker, show `note.parent` beside the title and set the vie
 History is local to the open view and is not persisted or synced. Undo refuses to overwrite a later edit to the parent property.
 
 Dragging changes only the parent relationship, not sibling order. Existing sorting continues to determine row positions; when sorting displays a flat list, the Parent column still shows the new relationship. Column-header dragging remains independent.
+
+Nested rows use less vertical padding and smaller desktop controls to distinguish a branch from its parent. Touch controls retain their larger targets; longer wrapped content can still grow the row.
 
 ---
 

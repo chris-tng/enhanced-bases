@@ -207,7 +207,7 @@
 .ntn-open-btn {
 	display: none;
 	position: absolute;
-	right: 38px;
+	right: 76px;
 	top: 50%;
 	transform: translateY(-50%);
 	flex-shrink: 0;
@@ -234,7 +234,8 @@
 
 /* Always visible: row actions must work without hover, including touch. */
 .ntn-root .ntn-row-actions,
-.ntn-root .ntn-row-handle {
+.ntn-root .ntn-row-handle,
+.ntn-root .ntn-add-child {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -249,6 +250,10 @@
 	color: var(--text-muted);
 	box-shadow: none;
 	cursor: pointer;
+}
+
+.ntn-root .ntn-row-actions {
+	margin-left: 0;
 }
 
 .ntn-root .ntn-row-handle {
@@ -270,7 +275,8 @@
 }
 
 .ntn-root .ntn-row-actions:hover,
-.ntn-root .ntn-row-handle:hover {
+.ntn-root .ntn-row-handle:hover,
+.ntn-root .ntn-add-child:hover {
 	background: var(--background-modifier-hover);
 	color: var(--text-normal);
 }
@@ -291,6 +297,7 @@
 
 .ntn-root .ntn-row-actions:focus-visible,
 .ntn-root .ntn-row-handle:focus-visible,
+.ntn-root .ntn-add-child:focus-visible,
 .ntn-root .ntn-parent-cell:focus-visible {
 	outline: 2px solid var(--interactive-accent);
 	outline-offset: 2px;
@@ -302,9 +309,38 @@
 	overflow-wrap: anywhere;
 }
 
+.ntn-root .ntn-child-row > .ntn-td {
+	padding-top: 2px;
+	padding-bottom: 2px;
+	min-height: 0;
+	line-height: 1.3;
+}
+
+@media (pointer: fine) {
+	.ntn-root .ntn-child-row .ntn-row-actions,
+	.ntn-root .ntn-child-row .ntn-row-handle,
+	.ntn-root .ntn-child-row .ntn-add-child {
+		flex-basis: 24px;
+		width: 24px;
+		height: 24px;
+		padding: 2px;
+	}
+
+	.ntn-root .ntn-child-row .ntn-parent-cell {
+		min-height: 24px;
+		padding: 2px 6px;
+		line-height: 1.3;
+	}
+
+	.ntn-root .ntn-child-row .ntn-open-btn {
+		right: 60px;
+	}
+}
+
 @media (pointer: coarse) {
 	.ntn-root .ntn-row-actions,
-	.ntn-root .ntn-row-handle {
+	.ntn-root .ntn-row-handle,
+	.ntn-root .ntn-add-child {
 		flex-basis: 44px;
 		width: 44px;
 		height: 44px;
@@ -315,7 +351,7 @@
 	}
 
 	.ntn-root .ntn-open-btn {
-		right: 50px;
+		right: 100px;
 	}
 }
 

@@ -1,7 +1,7 @@
 {
 	"id": "chris-bases",
 	"name": "Chris Bases",
-	"version": "1.2.0",
+	"version": "1.3.0",
 	"minAppVersion": "1.10.2",
 	"description": "Notion-style Bases with searchable parents and safe hierarchy actions.",
 	"author": "chris-tng; upstream: UmbertoFrancesco and Vishwas Upponi",

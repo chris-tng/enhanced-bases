@@ -1996,6 +1996,7 @@ var NotionTableView = class extends import_obsidian6.BasesView {
     const entry = node.entry;
     const isExpanded = this.expandedPaths.has(entry.file.path);
     const tr = tbody.createEl("tr", { cls: "ntn-row" });
+    tr.toggleClass("ntn-child-row", node.level > 0);
     tr.addEventListener("contextmenu", (evt) => {
       evt.preventDefault();
       evt.stopPropagation();
@@ -2044,6 +2045,21 @@ var NotionTableView = class extends import_obsidian6.BasesView {
     if (node.hasChildren) {
       titleWrap.createSpan({ cls: "ntn-subcount", text: String(node.children.length) });
     }
+    const addChild = titleWrap.createEl("button", {
+      cls: "ntn-add-child",
+      attr: {
+        type: "button",
+        "aria-label": `Add child to ${entry.file.basename}`,
+        title: `Add child to ${entry.file.path}`
+      }
+    });
+    (0, import_obsidian6.setIcon)(addChild, "plus");
+    addChild.disabled = this.pendingChildName !== null;
+    addChild.addEventListener("click", (evt) => {
+      evt.stopPropagation();
+      addChild.disabled = true;
+      void this.parentAction(() => this.createChildNote(entry.file));
+    });
     const openBtn = titleWrap.createSpan({ cls: "ntn-open-btn", text: "OPEN" });
     openBtn.addEventListener("click", (evt) => {
       evt.stopPropagation();
